@@ -1,9 +1,0 @@
-{
-  "name": "burgerpiz-server",
-  "version": "1.0.0",
-  "description": "Servidor do BURGERPIZ",
-  "main": "server.js",
-  "scripts": {
-    "start": "node server.js"
-  }
-}
