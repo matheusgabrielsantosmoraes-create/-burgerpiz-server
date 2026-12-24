@@ -1,155 +1,211 @@
-
 const http = require("http");
 const WebSocket = require("ws");
 const crypto = require("crypto");
 
 const PORT = process.env.PORT || 3000;
 const MAX_PLAYERS = 12;
+const INSTANCE_ID = crypto.randomUUID().slice(0, 8);
 
 const server = http.createServer((req, res) => {
-  res.writeHead(200, { "Content-Type": "text/plain" });
-  res.end("BURGERPIZ Multiplayer Online!");
+res.writeHead(200, { "Content-Type": "text/plain" });
+res.end("BURGERPIZ Multiplayer Online!");
 });
 
 const wss = new WebSocket.Server({ server });
 const rooms = new Map();
 
+function log(event, details = {}) {
+console.log(JSON.stringify({
+time: new Date().toISOString(),
+instance: INSTANCE_ID,
+event,
+...details
+}));
+}
+
 function send(ws, data) {
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(data));
-  }
+if (ws.readyState === WebSocket.OPEN) {
+ws.send(JSON.stringify(data));
+}
 }
 
 function broadcast(room, data) {
-  room.players.forEach((player) => send(player, data));
+room.players.forEach((player) => send(player, data));
 }
 
 function leaveRoom(ws) {
-  const room = rooms.get(ws.roomCode);
-  if (!room) return;
+if (!ws.roomCode) return;
 
-  room.players = room.players.filter((p) => p !== ws);
+const code = ws.roomCode;
+const room = rooms.get(code);
 
-  if (room.players.length === 0) {
-    rooms.delete(ws.roomCode);
-  } else {
-    if (room.leader === ws.id) {
-      room.leader = room.players[0].id;
-    }
+if (!room) {
+ws.roomCode = null;
+return;
+}
 
-    broadcast(room, {
-      type: "players",
-      count: room.players.length,
-      leader: room.leader
-    });
-  }
+room.players = room.players.filter((p) => p !== ws);
 
-  ws.roomCode = null;
+log("player_left", {
+code,
+playerId: ws.id,
+count: room.players.length
+});
+
+if (room.players.length === 0) {
+rooms.delete(code);
+log("room_deleted", { code });
+} else {
+if (room.leader === ws.id) {
+room.leader = room.players[0].id;
+}
+
+broadcast(room, {
+  type: "players",
+  count: room.players.length,
+  leader: room.leader
+});
+
+}
+
+ws.roomCode = null;
 }
 
 wss.on("connection", (ws) => {
-  ws.id = crypto.randomUUID();
-  ws.roomCode = null;
+ws.id = crypto.randomUUID();
+ws.roomCode = null;
 
-  send(ws, { type: "connected", id: ws.id });
+log("connected", { playerId: ws.id });
+send(ws, { type: "connected", id: ws.id });
 
-  ws.on("message", (message) => {
-    let data;
+ws.on("message", (message) => {
+let data;
 
-    try {
-      data = JSON.parse(message.toString());
-    } catch {
-      return send(ws, { type: "error", message: "Mensagem inválida" });
-    }
+try {
+  data = JSON.parse(message.toString());
+} catch {
+  return send(ws, { type: "error", message: "Mensagem inválida" });
+}
 
-    if (data.type === "create_room") {
-      leaveRoom(ws);
+if (data.type === "create_room") {
+  leaveRoom(ws);
 
-      let code;
-      do {
-        code = Math.random().toString(36)
-          .substring(2, 6).toUpperCase();
-      } while (rooms.has(code));
+  let code;
+  do {
+    code = crypto.randomBytes(3).toString("hex").slice(0, 4).toUpperCase();
+  } while (rooms.has(code));
 
-      const room = {
-        code,
-        leader: ws.id,
-        players: [ws],
-        started: false
-      };
+  const room = {
+    code,
+    leader: ws.id,
+    players: [ws],
+    started: false
+  };
 
-      rooms.set(code, room);
-      ws.roomCode = code;
+  rooms.set(code, room);
+  ws.roomCode = code;
 
-      send(ws, {
-        type: "room_created",
-        code,
-        leader: ws.id,
-        count: 1,
-        maxPlayers: MAX_PLAYERS
-      });
-    }
+  log("room_created", {
+    code,
+    playerId: ws.id,
+    count: 1,
+    totalRooms: rooms.size
+  });
 
-    if (data.type === "join_room") {
-      const code = String(data.code || "").toUpperCase();
-      const room = rooms.get(code);
+  send(ws, {
+    type: "room_created",
+    code,
+    leader: ws.id,
+    count: 1,
+    maxPlayers: MAX_PLAYERS
+  });
+}
 
-      if (!room) {
-        return send(ws, { type: "error", message: "Sala não encontrada" });
-      }
+if (data.type === "join_room") {
+  const code = String(data.code || "").trim().toUpperCase();
+  const room = rooms.get(code);
 
-      if (room.started) {
-        return send(ws, { type: "error", message: "Partida já começou" });
-      }
+  log("join_attempt", {
+    code,
+    playerId: ws.id,
+    found: Boolean(room),
+    totalRooms: rooms.size
+  });
 
-      if (room.players.length >= MAX_PLAYERS) {
-        return send(ws, { type: "error", message: "Sala cheia (12 jogadores)" });
-      }
+  if (!room) {
+    return send(ws, { type: "error", message: "Sala não encontrada" });
+  }
 
-      leaveRoom(ws);
+  if (room.started) {
+    return send(ws, { type: "error", message: "Partida já começou" });
+  }
 
-      room.players.push(ws);
-      ws.roomCode = code;
+  if (room.players.length >= MAX_PLAYERS) {
+    return send(ws, { type: "error", message: "Sala cheia (12 jogadores)" });
+  }
 
-      broadcast(room, {
-        type: "players",
-        count: room.players.length,
-        leader: room.leader
-      });
+  leaveRoom(ws);
 
-      send(ws, { type: "joined_room", code, leader: room.leader });
-    }
+  room.players.push(ws);
+  ws.roomCode = code;
 
-    if (data.type === "start_game") {
-      const room = rooms.get(ws.roomCode);
+  log("player_joined", {
+    code,
+    playerId: ws.id,
+    count: room.players.length
+  });
 
-      if (!room || room.leader !== ws.id) {
-        return send(ws, { type: "error", message: "Só o líder pode iniciar" });
-      }
+  broadcast(room, {
+    type: "players",
+    count: room.players.length,
+    leader: room.leader
+  });
 
-      room.started = true;
-      broadcast(room, { type: "game_started" });
-    }
+  send(ws, { type: "joined_room", code, leader: room.leader });
+}
 
-    if (data.type === "sync") {
-      const room = rooms.get(ws.roomCode);
-      if (!room || !room.started) return;
+if (data.type === "start_game") {
+  const room = rooms.get(ws.roomCode);
 
-      room.players.forEach((player) => {
-        if (player !== ws) {
-          send(player, {
-            type: "sync",
-            playerId: ws.id,
-            state: data.state
-          });
-        }
+  if (!room || room.leader !== ws.id) {
+    return send(ws, { type: "error", message: "Só o líder pode iniciar" });
+  }
+
+  room.started = true;
+  broadcast(room, { type: "game_started" });
+  log("game_started", { code: room.code });
+}
+
+if (data.type === "sync") {
+  const room = rooms.get(ws.roomCode);
+  if (!room || !room.started) return;
+
+  room.players.forEach((player) => {
+    if (player !== ws) {
+      send(player, {
+        type: "sync",
+        playerId: ws.id,
+        state: data.state
       });
     }
   });
+}
 
-  ws.on("close", () => leaveRoom(ws));
+});
+
+ws.on("close", () => {
+log("disconnected", { playerId: ws.id });
+leaveRoom(ws);
+});
+
+ws.on("error", (error) => {
+log("socket_error", {
+playerId: ws.id,
+message: error.message
+});
+});
 });
 
 server.listen(PORT, () => {
-  console.log("BURGERPIZ online na porta " + PORT);
+log("server_started", { port: PORT });
 });
