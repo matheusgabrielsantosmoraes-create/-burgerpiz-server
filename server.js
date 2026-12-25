@@ -191,6 +191,31 @@ if (data.type === "sync") {
   });
 }
 
+// ── Chat de voz por proximidade: relay de sinalização WebRTC ──────────────
+// Retransmite offer/answer/ICE SOMENTE dentro da sala do remetente e SOMENTE
+// para o jogador alvo. Nunca vaza para outra sala.
+if (data.type === "voice_signal") {
+  const room = rooms.get(ws.roomCode);
+  if (!room) return;
+
+  if (typeof data.target !== "string") return;
+  const dest = room.players.find((p) => p.id === data.target);
+  if (!dest || dest === ws) return;
+
+  if (!data.signal || typeof data.signal !== "object" || Array.isArray(data.signal)) return;
+  if (!["offer", "answer", "ice", "bye"].includes(data.signal.kind)) return;
+
+  let serialized;
+  try {
+    serialized = JSON.stringify(data.signal);
+  } catch {
+    return;
+  }
+  if (serialized.length > 65536) return;
+
+  send(dest, { type: "voice_signal", from: ws.id, signal: data.signal });
+}
+
 });
 
 ws.on("close", () => {
